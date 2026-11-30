@@ -229,7 +229,7 @@ describe('the MCP server on the pages', () => {
 
   it("lists the server's events and the day count it keeps on /privacy", () => {
     const page = text(file('privacy.html'))
-    for (const event of ['mcp_request', 'page_served', 'file_served']) expect(page).toContain(event)
+    for (const event of ['$mcp_initialize', '$mcp_tools_list', '$mcp_tool_call', 'mcp_request', 'page_served', 'file_served']) expect(page).toContain(event)
     expect(page).toContain('SHA-256 hash of your IP address')
     expect(page).toContain('worker/ratelimit.ts')
     expect(page).toContain('Workers Logs')
