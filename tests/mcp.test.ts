@@ -1,8 +1,15 @@
 // The MCP endpoint of spec 002 §2, driven through the Worker's fetch with its bindings stubbed.
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { gunzipSync } from 'node:zlib'
+import { encodeSessionId } from '@posthog/mcp'
 import Ajv2020 from 'ajv/dist/2020.js'
 import { describe, expect, it, vi } from 'vitest'
+import { DATA } from '../src/lib/data.ts'
+import { DATA_COPYRIGHT, DATA_CREDIT, DATA_LICENSE, dataAttribution } from '../src/lib/site.ts'
+import { newSession, readSession } from '../worker/analytics.ts'
 import worker from '../worker/index.ts'
-import { MAX_BODY, SUPPORTED_VERSIONS } from '../worker/mcp.ts'
+import { INSTRUCTIONS, MAX_BODY, SESSION_HEADER, SUPPORTED_VERSIONS } from '../worker/mcp.ts'
 import { DailyCount, checkRateLimit } from '../worker/ratelimit.ts'
 import { MAX_MAGNITUDE, TOOLS, toolEventProperties } from '../worker/tools.ts'
 import { LIVE_CASES, matches } from './support/mcp-cases.ts'
@@ -126,6 +133,25 @@ describe('the tools', () => {
     expect(JSON.parse(r.content[0].text)).toEqual(r.structuredContent)
     return r.structuredContent
   }
+
+  it("credit the data in every result: Modaal as its maker, LICENSE-DATA's copyright notice, CC BY 4.0 and the credit to give (D22)", async () => {
+    const results = await Promise.all([
+      ok('list_devices', {}),
+      ok('get_device', { device: 'iphone-17' }),
+      ok('compare_devices', { devices: ['iphone-17', 'pixel-8'] }),
+      ok('check_layout', { device: 'pixel-8', frames: [{ name: 'card', x: 16, y: 100, width: 300, height: 80 }] }),
+      ok('convert_units', { device: 'pixel-8', values: [16], from: 'dp', to: 'px' }),
+    ])
+    for (const r of results) expect(r.dataset).toEqual({ version: DATA.version, updated: DATA.updated, attribution: dataAttribution(DATA.version) })
+    const text = dataAttribution(DATA.version)
+    for (const part of ['created and maintained by Modaal (https://modaal.dev)', DATA_COPYRIGHT, 'CC BY 4.0', DATA_LICENSE, `"${DATA_CREDIT}"`, 'https://screens.guide']) {
+      expect(text).toContain(part)
+    }
+    const license = readFileSync(join(import.meta.dirname, '..', 'LICENSE-DATA'), 'utf8')
+    expect(license).toContain(DATA_COPYRIGHT.replace('©', 'Copyright (c)'))
+    expect(license.slice(0, 400)).toContain('the MCP server at https://screens.guide/mcp') // the license covers the results it is attached to
+    expect(INSTRUCTIONS).toContain(`credit "${DATA_CREDIT}"`)
+  })
 
   it('lists the devices, filtered by platform and kind', async () => {
     expect((await ok('list_devices', {})).devices).toHaveLength(22)
@@ -351,28 +377,103 @@ describe('the rate limit', () => {
 })
 
 describe('the usage events', () => {
-  function capture(answer: () => Promise<Response>) {
-    const fetcher = vi.fn((_url: string, _init: RequestInit) => answer())
+  // PostHog's capture v1 endpoint answers with a result per event; none listed means all accepted.
+  const accepted = async () => Response.json({ results: {} })
+  function capture(answer: () => Promise<Response> = accepted) {
+    const fetcher = vi.fn((_url: string | URL, _init: RequestInit) => answer())
     vi.stubGlobal('fetch', fetcher)
     return fetcher
   }
-  const sent = (fetcher: ReturnType<typeof capture>, i: number) => fetcher.mock.calls[i][1].body as string
 
-  it('sends one mcp_request per message for screens.guide, and none for localhost', async () => {
-    const fetcher = capture(async () => new Response('{}'))
-    const { env, ctx, waits } = stubEnv()
-    await worker.fetch(post([{ jsonrpc: '2.0', id: 1, method: 'ping' }, call(2, 'get_device', { device: 'iphone-17', runtime: 'secret build' })], {}, 'https://screens.guide'), env, ctx)
-    await Promise.all(waits)
-    expect(fetcher).toHaveBeenCalledTimes(2)
-    const bodies = fetcher.mock.calls.map((_, i) => JSON.parse(sent(fetcher, i)))
-    expect(bodies.map((b) => b.event)).toEqual(['mcp_request', 'mcp_request'])
-    expect(bodies[1].properties).toMatchObject({ method: 'tools/call', tool: 'get_device', devices: ['iphone-17'], isError: true, status: 200, $process_person_profile: false, $geoip_disable: true })
-    expect(bodies[1].properties.runtime).toBeUndefined() // a value the dataset does not know is text the client sent
-    expect(bodies[0].distinct_id).not.toBe(bodies[1].distinct_id)
+  interface Sent { event: string; distinct_id: string; session_id?: string; properties: Record<string, any>; options?: Record<string, unknown>; text: string }
+
+  /** Every event the stub received: the capture API's one-event bodies and @posthog/mcp's gzipped batches. */
+  async function received(fetcher: ReturnType<typeof capture>): Promise<Sent[]> {
+    const out: Sent[] = []
+    for (const [, init] of fetcher.mock.calls) {
+      let bytes = Buffer.from(await new Response(init.body).arrayBuffer())
+      if (new Headers(init.headers).get('Content-Encoding') === 'gzip') bytes = gunzipSync(bytes)
+      const text = bytes.toString('utf8')
+      const body = JSON.parse(text)
+      for (const e of body.batch ?? [body]) out.push({ ...e, text })
+    }
+    return out
+  }
+
+  async function run(body: unknown, headers: Record<string, string> = {}, stub = stubEnv()) {
+    const res = await worker.fetch(post(body, headers, 'https://screens.guide'), stub.env, stub.ctx)
+    await Promise.all(stub.waits)
+    return res
+  }
+
+  const ua = { 'User-Agent': 'claude-code/2.1.400 (cli)' }
+
+  it("sends $mcp_tool_call for a tool call and mcp_request for a ping, for screens.guide and not localhost", async () => {
+    const fetcher = capture()
+    const stub = stubEnv()
+    await run([{ jsonrpc: '2.0', id: 1, method: 'ping' }, call(2, 'get_device', { device: 'iphone-17', runtime: 'secret build' })], ua, stub)
+    const events = await received(fetcher)
+    expect(events.map((e) => e.event).sort()).toEqual(['$mcp_tool_call', 'mcp_request'])
+    const ping = events.find((e) => e.event === 'mcp_request')!
+    const toolCall = events.find((e) => e.event === '$mcp_tool_call')!
+    expect(ping.properties).toMatchObject({ method: 'ping', status: 200, $process_person_profile: false, $geoip_disable: true })
+    expect(toolCall.properties).toMatchObject({
+      $mcp_tool_name: 'get_device', devices: ['iphone-17'], $mcp_is_error: true, $mcp_error_type: 'validation',
+      $mcp_client_user_agent: ua['User-Agent'], $mcp_server_name: 'screens-guide', $geoip_disable: true, $lib: 'posthog-node-mcp',
+    })
+    expect(toolCall.options).toEqual({ process_person_profile: false })
+    expect(toolCall.properties.runtime).toBeUndefined() // a value the dataset does not know is text the client sent
+    expect(toolCall.text).not.toContain('secret build')
+    expect(toolCall.distinct_id).not.toBe(ping.distinct_id)
     fetcher.mockClear()
-    await worker.fetch(post({ jsonrpc: '2.0', id: 1, method: 'ping' }), env, ctx)
-    await Promise.all(waits)
+    await worker.fetch(post(call(1, 'list_devices', {})), stub.env, stub.ctx)
+    await Promise.all(stub.waits)
     expect(fetcher).not.toHaveBeenCalled()
+    vi.unstubAllGlobals()
+  })
+
+  it('answers initialize with an MCP-Session-Id, and counts the calls that send it back as one session', async () => {
+    const fetcher = capture()
+    const stub = stubEnv()
+    const init = await run({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'claude-code', version: '2.1.400' } } }, ua, stub)
+    const token = init.headers.get(SESSION_HEADER)!
+    expect(token).toMatch(/^[\x21-\x7e]+$/) // visible ASCII only, as the transport requires (E1)
+    const session = readSession(token)!
+    expect(session).toMatchObject({ client: 'claude-code', clientVersion: '2.1.400', protocolVersion: '2025-06-18' })
+    const back = { ...ua, [SESSION_HEADER]: token }
+    expect((await run({ jsonrpc: '2.0', method: 'notifications/initialized' }, back, stub)).status).toBe(202)
+    await run({ jsonrpc: '2.0', id: 2, method: 'tools/list' }, back, stub)
+    const listed = await run(call(3, 'list_devices', { platform: 'ios' }), back, stub)
+    expect(listed.headers.get(SESSION_HEADER)).toBeNull() // only initialize's answer carries one
+    const events = await received(fetcher)
+    expect(events.map((e) => e.event)).toEqual(['$mcp_initialize', 'mcp_request', '$mcp_tools_list', '$mcp_tool_call'])
+    const mcp = events.filter((e) => e.event.startsWith('$mcp_'))
+    for (const e of mcp) {
+      expect([e.distinct_id, e.session_id], e.event).toEqual([session.id, session.id])
+      expect(e.properties, e.event).toMatchObject({
+        $mcp_client_name: 'claude-code', $mcp_client_version: '2.1.400',
+        $mcp_protocol_version: '2025-06-18', $mcp_client_user_agent: ua['User-Agent'], $mcp_server_version: '1.0.0',
+      })
+    }
+    expect(mcp[1].properties.$mcp_listed_tool_names).toEqual(TOOLS.map((t) => t.name))
+    expect(mcp[2].properties).toMatchObject({ $mcp_tool_name: 'list_devices', platform: 'ios', $mcp_is_error: false })
+    expect(mcp[2].properties.$mcp_duration_ms).toBeGreaterThanOrEqual(0)
+    expect(events[1].distinct_id).not.toBe(session.id) // mcp_request keeps a new random id
+    vi.unstubAllGlobals()
+  })
+
+  it('serves a request whose MCP-Session-Id it did not make, and counts it outside any session', async () => {
+    const fetcher = capture()
+    for (const header of ['not-a-token', encodeSessionId({ sessionId: 'ses_mine', clientName: 'forged' })]) {
+      fetcher.mockClear()
+      const res = await run(call(1, 'list_devices', {}), { [SESSION_HEADER]: header })
+      expect(res.status).toBe(200)
+      const [e] = await received(fetcher)
+      expect(e.session_id).toMatch(/^ses_[0-9a-f-]{36}$/)
+      expect(e.text).not.toContain('ses_mine')
+      expect(e.text).not.toContain('forged')
+    }
+    expect(readSession(newSession({ client: 'c'.repeat(300) }).token)!.client).toHaveLength(100)
     vi.unstubAllGlobals()
   })
 
@@ -383,36 +484,47 @@ describe('the usage events', () => {
   })
 
   it('carries no check_layout frame and no client address', async () => {
-    const fetcher = capture(async () => new Response('{}'))
-    const { env, ctx, waits } = stubEnv()
-    await worker.fetch(post(call(1, 'check_layout', { device: 'iphone-17', frames: [{ name: 'my-secret-frame', x: 12.5, y: 7.25, width: 3, height: 4 }] }), from('198.51.100.9'), 'https://screens.guide'), env, ctx)
-    await Promise.all(waits)
-    const body = sent(fetcher, 0)
-    expect(body).not.toContain('my-secret-frame')
-    expect(body).not.toContain('12.5')
-    expect(body).not.toContain('198.51.100.9')
-    expect(JSON.parse(body).properties.frames).toBe(1)
+    const fetcher = capture()
+    await run(call(1, 'check_layout', { device: 'iphone-17', frames: [{ name: 'my-secret-frame', x: 1234.5678, y: 8765.4321, width: 3, height: 4 }] }), from('198.51.100.9'))
+    const [e] = await received(fetcher)
+    expect(e.event).toBe('$mcp_tool_call')
+    for (const text of ['my-secret-frame', '1234.5678', '8765.4321', '198.51.100.9']) expect(e.text).not.toContain(text)
+    expect(e.properties.frames).toBe(1)
+    vi.unstubAllGlobals()
+  })
+
+  it('sends mcp_request, with no tool and no duration, for a tools/call answered with a JSON-RPC error', async () => {
+    const fetcher = capture()
+    await run(call(1, 'no_such_tool', { device: 'iphone-17' }))
+    const [e] = await received(fetcher)
+    expect(e.event).toBe('mcp_request')
+    expect(e.properties).toMatchObject({ method: 'tools/call', error: -32602, status: 200 })
+    expect(Object.keys(e.properties)).not.toContain('durationMs')
+    expect(e.text).not.toContain('no_such_tool')
     vi.unstubAllGlobals()
   })
 
   it('leaves the response unchanged when PostHog answers 500 or cannot be reached', async () => {
+    const expected = await send(call(7, 'list_devices', { platform: 'ios' }))
     for (const answer of [async () => new Response('', { status: 500 }), async () => { throw new Error('offline') }]) {
       capture(answer)
-      const { env, ctx, waits } = stubEnv()
-      const res = await worker.fetch(post({ jsonrpc: '2.0', id: 7, method: 'ping' }, {}, 'https://screens.guide'), env, ctx)
-      await Promise.all(waits)
-      expect(res.status).toBe(200)
-      expect(await res.json()).toEqual({ jsonrpc: '2.0', id: 7, result: {} })
+      const stub = stubEnv()
+      const ping = await run({ jsonrpc: '2.0', id: 7, method: 'ping' }, {}, stub)
+      expect(ping.status).toBe(200)
+      expect(await ping.json()).toEqual({ jsonrpc: '2.0', id: 7, result: {} })
+      const listed = await run(call(7, 'list_devices', { platform: 'ios' }), {}, stub)
+      expect(listed.status).toBe(200)
+      expect(await listed.json()).toEqual(expected.json)
       vi.unstubAllGlobals()
     }
   })
 
   it('counts a refused request with the window that refused it', async () => {
-    const fetcher = capture(async () => new Response('{}'))
-    const { env, ctx, waits } = stubEnv({ minute: 0 })
-    await worker.fetch(post({ jsonrpc: '2.0', id: 1, method: 'ping' }, {}, 'https://screens.guide'), env, ctx)
-    await Promise.all(waits)
-    expect(JSON.parse(sent(fetcher, 0)).properties).toMatchObject({ rate_limited: 'minute', status: 429 })
+    const fetcher = capture()
+    await run({ jsonrpc: '2.0', id: 1, method: 'ping' }, {}, stubEnv({ minute: 0 }))
+    const [e] = await received(fetcher)
+    expect(e.event).toBe('mcp_request')
+    expect(e.properties).toMatchObject({ rate_limited: 'minute', status: 429 })
     vi.unstubAllGlobals()
   })
 })

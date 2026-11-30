@@ -5,6 +5,7 @@
 import datasetSchema from '../data/schema.json' with { type: 'json' }
 import type { Corners, Device, Reading, Runtime } from '../src/lib/dataset.ts'
 import { DATA, DEVICES, compareRuntimes, currentReadings } from '../src/lib/data.ts'
+import { dataAttribution } from '../src/lib/site.ts'
 import {
   type Corner, type Rect, concentricRadius, cornerDistances, crossesFold, insetDepths, intersection, overhang, round2,
   roundedCornerDepth,
@@ -55,10 +56,14 @@ const ref = (name: string): Schema => ({ $ref: `#/$defs/${name}` })
 const nullable = (name: string): Schema => ({ anyOf: [ref(name), { type: 'null' }] })
 const DATASET: Schema = {
   type: 'object',
-  required: ['version', 'updated'],
-  properties: { version: { type: 'string' }, updated: { type: 'string' } },
+  required: ['version', 'updated', 'attribution'],
+  properties: {
+    version: { type: 'string' },
+    updated: { type: 'string' },
+    attribution: { type: 'string', description: 'Who made the data, its license, and the credit to give when you reuse it.' },
+  },
 }
-const dataset = () => ({ version: DATA.version, updated: DATA.updated })
+const dataset = () => ({ version: DATA.version, updated: DATA.updated, attribution: dataAttribution(DATA.version) })
 
 const PLATFORM: Schema = { type: 'string', enum: ['ios', 'android'] }
 const KIND: Schema = { type: 'string', enum: ['phone', 'tablet', 'foldable'] }

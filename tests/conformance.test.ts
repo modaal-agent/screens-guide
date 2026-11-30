@@ -73,9 +73,12 @@ afterAll(() => {
 describe('the MCP endpoint under the SDK client', () => {
   it('initializes, lists the five tools and calls each one with output its schema accepts', async () => {
     const client = new Client({ name: 'conformance', version: '1.0.0' })
-    await client.connect(new StreamableHTTPClientTransport(new URL(url)))
+    const transport = new StreamableHTTPClientTransport(new URL(url))
+    await client.connect(transport)
     requests += 2 // initialize and notifications/initialized; the GET for a stream gets 405 before the limit
     expect(client.getServerVersion()).toMatchObject({ name: 'screens-guide', version: '1.0.0' })
+    // The client keeps initialize's MCP-Session-Id and sends it on every later request (D21).
+    expect(transport.sessionId).toMatch(/^[A-Za-z0-9_-]+$/)
     expect(client.getInstructions()).toContain('screens.guide')
 
     const { tools } = await client.listTools()

@@ -8,7 +8,7 @@ import { COOKIE_DAYS, EVENT_DOCS, POSTHOG_HOST, STORAGE_DOCS } from '../analytic
 import { APPEARANCE_STORAGE_DOC } from '../appearance.ts'
 import type { Block, Doc } from '../doc.ts'
 import { DATA, DEVICES, readingCount } from '../data.ts'
-import { DATA_LICENSE, SITE } from '../site.ts'
+import { DATA_CREDIT, DATA_LICENSE, MAKER, SITE } from '../site.ts'
 
 /** The MCP server's address. */
 export const MCP_URL = `${SITE}/mcp`
@@ -100,8 +100,9 @@ export function agentsDoc(): Doc {
         type: 'list',
         items: [
           "Lengths are in the device's unit and positions in window coordinates, as in the files. `check_layout` takes frames in the same coordinates and reports each one that reaches outside the window, into an inset, past a rounded corner, under the status bar or the app's top or bottom bar, across a fold or into a reserved region, with the numbers.",
+          `Every result starts with \`dataset\`: the dataset's version, its date, and \`attribution\`, which names ${MAKER.name} as the data's maker and gives the credit to quote when you reuse the numbers: "${DATA_CREDIT}".`,
           `Each client address may send ${MINUTE_LIMIT} requests a minute and ${DAY_LIMIT.toLocaleString('en-US')} a UTC day. A request over either limit gets HTTP 429 with \`Retry-After\`, the seconds until the limit resets.`,
-          'The server keeps no session and answers each request with one JSON response; it opens no event stream.',
+          "The server answers each request with one JSON response and opens no event stream. Its answer to `initialize` carries an `MCP-Session-Id` header, which a client sends back so the usage events count its calls as one session. The server stores nothing about a session and serves a request without the header.",
         ],
       },
       { type: 'h2', text: 'Agent skill' },
@@ -134,7 +135,7 @@ export function agentsDoc(): Doc {
       { type: 'h2', text: 'License and citation' },
       {
         type: 'p',
-        text: `The dataset is licensed under [Creative Commons Attribution 4.0](${DATA_LICENSE}): copy, change and redistribute it, commercially too, with credit. Credit it as "screens.guide, measured by Modaal" with a link to [${SITE}](${SITE}), and name the version you used, ${DATA.version}. The code and pages are MIT-licensed.`,
+        text: `The dataset is licensed under [Creative Commons Attribution 4.0](${DATA_LICENSE}): copy, change and redistribute it, commercially too, with credit. Credit it as "${DATA_CREDIT}" with a link to [${SITE}](${SITE}), and name the version you used, ${DATA.version}. The code and pages are MIT-licensed.`,
       },
     ],
   }
@@ -234,7 +235,11 @@ export function privacyDoc(): Doc {
       { type: 'h2', text: 'Events from the server' },
       {
         type: 'p',
-        text: "The server that answers the MCP server's address `/mcp`, the pages and the data files sends the events below to the same PostHog project, only for requests to screens.guide itself. It sends them from Cloudflare, so PostHog receives Cloudflare's address and not yours, and each event asks PostHog to skip its location lookup. Each event has a new random id, so PostHog cannot link two requests, and stores no person profile. No event carries your IP address, the frames you send to `check_layout` or other text you send; a path is recorded only for a page or file that exists. The code is `worker/analytics.ts`.",
+        text: "The server that answers the MCP server's address `/mcp`, the pages and the data files sends the events below to the same PostHog project, only for requests to screens.guide itself. It sends them from Cloudflare, so PostHog receives Cloudflare's address and not yours, and each event asks PostHog to skip its location lookup. No event creates a person profile. No event carries your IP address, the frames you send to `check_layout`, or other text you send apart from your client's name and version; a path is recorded only for a page or file that exists. The code is `worker/analytics.ts`.",
+      },
+      {
+        type: 'p',
+        text: "The MCP server answers `initialize` with an `MCP-Session-Id` header. It holds a random session id, and the client name, client version and protocol version from that `initialize`, encoded as text anyone can read. Your client sends it back with each later request, and the `$mcp_` events of those requests carry the session id, so PostHog can link one session's calls. The server stores nothing about the session, and nothing links two sessions. Every other event, and an `$mcp_` event from a request without the header, has a new random id, so PostHog cannot link it to another request. The `$mcp_` events are PostHog's MCP analytics events, sent with PostHog's `@posthog/mcp` library.",
       },
       {
         type: 'table',

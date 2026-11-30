@@ -113,7 +113,11 @@ Cloudflare serves every other path from `dist/` without running it, unless no fi
   URL it fetched: a negotiated copy carries the `/*.md` rule's headers.
 
 - `worker/mcp.ts` answers the JSON-RPC methods `initialize`, `ping`, `tools/list` and
-  `tools/call`, one JSON response per POST, with no session and no event stream.
+  `tools/call`, one JSON response per POST, with no event stream. Its `initialize` answer carries an
+  `MCP-Session-Id` that only the usage events read; no request needs one.
+- `worker/analytics.ts` sends a result of `initialize`, `tools/list` or `tools/call` as PostHog's
+  `$mcp_` event through `@posthog/mcp`, and every other message as `mcp_request`. A new event or
+  property also goes into `WORKER_EVENT_DOCS`, which `/privacy` prints, and spec 002 §2.5.
 - To add a tool, write a `Tool` in `worker/tools.ts` with its `inputSchema`, its `outputSchema` and
   `run`, and add it to `TOOLS`. `withDefs` copies the dataset schema's `$defs` an output schema
   names. `/agents` lists `TOOLS`. Add the tool's calls to `tests/mcp.test.ts`, which validates each

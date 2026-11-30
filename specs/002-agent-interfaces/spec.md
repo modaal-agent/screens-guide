@@ -7,8 +7,11 @@ On 2026-11-23, `c56f201` turned on Workers Logs, and the tag `mcp-v1.0.0` publis
 1.0.0 to the MCP Registry. The same day, a live test of every tool found seven defects (§5.1).
 Phase 6 fixed them under D13 to D18, and the tag `mcp-v1.1.0` published `server.json` 1.1.0
 the same day. Phase 7 renamed the device arguments and the bar finding under D19, which replaces
-D18, and the tag `mcp-v1.2.0` published `server.json` 1.2.0. Phase 4's first eval round
-and phase 5's other live checks and user steps are open. **Baseline:** `main` at `77f08eb`.
+D18, and the tag `mcp-v1.2.0` published `server.json` 1.2.0. On 2026-11-30, phase 8 planned
+PostHog's MCP analytics events in place of `mcp_request` for three methods, and a session ID that
+only those events read (§2.5, D20, D21). Phase 9, the same day, puts the data's attribution in
+every tool result (§2.2, D22). Phase 4's first eval round and phase 5's other live checks and user
+steps are open. **Baseline:** `main` at `77f08eb`.
 **Obsoletes:** nothing.
 
 **Relates to:**
@@ -42,9 +45,11 @@ and phase 5's other live checks and user steps are open. **Baseline:** `main` at
 6. **`/mcp` allows each client address 100 requests a minute and 1,000 a UTC day**, through
    Cloudflare's rate limiting binding and a Durable Object (§2.6, D11).
 7. **The MCP handler is written here, with no runtime dependency.** The tests drive it with the
-   official MCP SDK's client (D1).
+   official MCP SDK's client (D1). The usage events use `@posthog/mcp` (D20).
 8. **The Worker sends a PostHog event for each MCP message, each page and each data file it
-   serves**, so agent use is counted beside spec 001's page views (§2.5, D8).
+   serves**, so agent use is counted beside spec 001's page views (§2.5, D8). A result of
+   `initialize`, `tools/list` or `tools/call` goes as PostHog's own MCP event, and the events of one
+   MCP session share the session ID the server gives at `initialize` (D20, D21).
 9. **Four phases after this spec.** The last one needs spec 001's deploy (§6). All four questions
    are answered (§9).
 
@@ -212,6 +217,49 @@ JPEG, GIF, WebP or ICO images (E12).
 - Whether an eval round reaches the plugin's HTTP MCP server. The runner's `--mocks record` starts no
   plugin server that has no mock. Phase 4 runs one case each way.
 
+### 1.10 PostHog's MCP analytics (measured 2026-11-30)
+
+From E16, and from the published files of `@posthog/mcp` 1.8.2 and `posthog-node` 6.2.0 (E17):
+
+- `instrument()` wraps the SDK's `McpServer` or `Server`. A server that runs its own dispatcher,
+  such as a Cloudflare Worker, uses `PostHogMCP` instead: a `posthog-node` client whose
+  `captureInitialize`, `captureToolsList` and `captureToolCall` the dispatcher calls.
+- They send `$mcp_initialize`, `$mcp_tools_list` and `$mcp_tool_call`, with `$mcp_tool_name`,
+  `$mcp_is_error`, `$mcp_error_type`, `$mcp_duration_ms`, `$mcp_client_name`,
+  `$mcp_client_version`, `$mcp_protocol_version`, `$mcp_client_user_agent`, `$mcp_server_name`,
+  `$mcp_server_version` and `$mcp_listed_tool_names`. A failed call also sends an `$exception`
+  event unless `enableExceptionAutocapture` is `false`.
+- `instrument()` sends a call's arguments as `$mcp_parameters` and its result as `$mcp_response` by
+  default. `PostHogMCP` sends them only when the caller passes them. A failed call passed no `error`
+  value gets the `$mcp_error_message` "Tool <name> returned an error".
+- `prepareToolList` adds a `context` argument to every tool's input schema, which asks the agent
+  for its intent, and by default `llm_model` and `conversation_id` too. A dispatcher that does not
+  call it changes no schema.
+- An event with no `distinctId` takes its `sessionId` as `distinct_id`, or a new `ses_` id with a
+  UUIDv7 when it has none, and goes out with `process_person_profile: false`. `posthog-node`
+  sets `$geoip_disable: true` by default.
+- `withMcpSessionHeader` gives a stateless server an `MCP-Session-Id`: the base64url of a JSON
+  object holding a `ses_` id and the client's name, version and protocol version from
+  `initialize`. The package exports `encodeSessionId` and `decodeSessionId` for that token.
+  `decodeSessionId` returns `null` for a token over 4,096 characters or an id over 128.
+- `posthog-node`'s `workerd` export condition selects its edge build.
+
+From E1, on sessions: "A server using the Streamable HTTP transport **MAY** assign a session ID at
+initialization time, by including it in an `MCP-Session-Id` header on the HTTP response containing
+the `InitializeResult`." "The session ID **MUST** only contain visible ASCII characters (ranging
+from 0x21 to 0x7E)." Clients "**MUST** include it in the `MCP-Session-Id` header on all of their
+subsequent HTTP requests". Nothing in that section requires a server to check a session ID it
+assigned.
+
+Measured with wrangler 4.159.0 under `wrangler dev`, with no `nodejs_compat` flag:
+
+- A Worker that called `captureToolCall` and `shutdown()` ran, and posted one gzipped batch to
+  `/i/v1/analytics/events` with the token as `Authorization: Bearer`. The event carried a new
+  `ses_` id as `distinct_id`, `$geoip_disable: true` and `process_person_profile: false`.
+- `Date.now()` and `performance.now()` both advanced 32 ms over a loop of 3 × 10⁷ square roots.
+  Whether they advance during a request in production is not measured. Phase 8's live check reads
+  `$mcp_duration_ms` on the first events.
+
 ---
 
 ## 2. The MCP server
@@ -219,7 +267,10 @@ JPEG, GIF, WebP or ICO images (E12).
 ### 2.1 Endpoint and transport
 
 - `POST https://screens.guide/mcp` takes one JSON-RPC 2.0 message, or an array of them, and answers
-  with one `application/json` body. The server sends no event stream and assigns no session ID (D2).
+  with one `application/json` body. The server sends no event stream (D2).
+- The answer to an `initialize` carries an `MCP-Session-Id` header, which only the usage events of
+  §2.5 read. The server checks no session ID: a request without one, or with one it did not make,
+  is served (D21).
 - `GET` and `DELETE` answer 405 with `Allow: POST`.
 - A message with no `id` (a notification) gets 202 with no body.
 - `initialize` answers with the client's `protocolVersion` when the server supports it, and with
@@ -260,6 +311,9 @@ text only. Each carries the annotations `readOnlyHint: true`, `idempotentHint: t
   (D13).
 - Every tool that takes one device names it `device`, and `compare_devices` takes `devices` (D19).
   An unknown argument's error lists the tool's arguments.
+- Every result starts with `dataset`: the dataset's `version` and `updated`, and `attribution`,
+  which names Modaal as the data's maker, gives LICENSE-DATA's copyright notice and the license's
+  URI, and the credit to quote (D22). A result with `isError` carries no `dataset`.
 
 ### 2.3 What `check_layout` reports
 
@@ -289,25 +343,43 @@ covers it.
 
 ### 2.5 Usage events
 
-`worker/analytics.ts` sends one PostHog event per request the Worker serves, to the project of
-spec 001 §5.5, with the token and host from `src/lib/analytics.ts`:
+`worker/analytics.ts` sends one PostHog event per JSON-RPC message to `/mcp`, and one per other
+request the Worker serves, to the project of spec 001 §5.5, with the token and host from
+`src/lib/posthog.ts`:
 
 | event | when | properties |
 | --- | --- | --- |
-| `mcp_request` | each JSON-RPC message to `/mcp`, and each request the rate limit refuses | `method`; for `initialize`, the `clientInfo` name and version and the `protocolVersion`; for `tools/call`, the `tool`, the device ids, `screen`, `orientation` and `runtime` it names, the number of frames for `check_layout`, and `isError`; the error code of a JSON-RPC error; `rate_limited`, `minute` or `day`, for a refused request; the HTTP status |
+| `$mcp_initialize` | an `initialize` that gets a result | `$mcp_client_name` and `$mcp_client_version`, from `clientInfo`, each cut to 100 characters; `$mcp_protocol_version`, the version the server answers with |
+| `$mcp_tools_list` | a `tools/list` that gets a result | `$mcp_listed_tool_names` |
+| `$mcp_tool_call` | a `tools/call` that names a tool of §2.2 | `$mcp_tool_name`; the device ids, `screen`, `orientation`, `rotation`, `runtime`, `platform`, `kind`, `from` and `to` it names, each only when the schema or the dataset knows the value; `frames`, the number of frames for `check_layout`; `$mcp_is_error`; `$mcp_error_type` for a failed call, `validation` when the arguments caused it and `internal` when the server did; `$mcp_duration_ms` |
+| `mcp_request` | each other JSON-RPC message to `/mcp`: `ping`, a notification, a response from the client, and a message answered with a JSON-RPC error; each request the rate limit refuses; each request refused with 400 or 413 before its messages are read | `method`; the error code of a JSON-RPC error; `rate_limited`, `minute` or `day`, for a refused request; the HTTP status |
 | `page_served` | a page route of spec 001 §3.1 | `path`; `format`, `html` or `markdown` (§3); the HTTP status |
 | `file_served` | a data file of spec 001 §4.1, `llms.txt`, `llms-full.txt`, a `.md` copy fetched by its own URL, or a file of the skill (§4.2) | `path`; the HTTP status |
 
-- Every event also carries the request's `User-Agent` and `Accept` headers, which tell an agent's
-  HTTP client from a browser.
+- The three `$mcp_` events are PostHog's MCP analytics events (§1.10), sent through `@posthog/mcp`'s
+  `PostHogMCP` (D20). Each also carries `$mcp_server_name`, `screens-guide`;
+  `$mcp_server_version`, the dataset version that `serverInfo` gives; and
+  `$mcp_client_user_agent`, the request's `User-Agent`. When the request carries a session of D21,
+  each carries the session's id as `$session_id` and the client's name, version and protocol
+  version it holds.
+- The Worker passes `PostHogMCP` no arguments, results, error values or `_meta`, and calls neither
+  `prepareToolList` nor `prepareToolCall`. It turns off `$exception` events, model capture and
+  conversation IDs. So no `$mcp_` event carries `$mcp_parameters`, `$mcp_response`, an intent or a
+  model, and no tool's schema changes.
+- `mcp_request`, `page_served` and `file_served` also carry the request's `User-Agent` and `Accept`
+  headers, which tell an agent's HTTP client from a browser.
 - `/privacy` (spec 001 §3.1) lists each event, and the rate limit's count (§2.6), in the pull
   request that adds it.
-- Each event has a new random UUID as `distinct_id` and `"$process_person_profile": false`, so
-  PostHog stores it as an anonymous event (§1.5). A stateless server cannot tell two requests from
-  one client apart (D2).
-- No event carries the client's address, the `check_layout` frames or any text a client sent.
-- The Worker sends the event with `ctx.waitUntil` after the response is built, so the response does
-  not wait for PostHog, and a failed send is logged and changes no response.
+- `mcp_request`, `page_served` and `file_served` each have a new random UUID as `distinct_id` and
+  `"$process_person_profile": false`, so PostHog stores them as anonymous events (§1.5). A `$mcp_`
+  event has the session's id as `distinct_id` when the request carries a session of D21, and a new
+  random `ses_` id otherwise. It goes out with `process_person_profile: false`. PostHog can link
+  the `$mcp_` events of one session, and no other two events.
+- No event carries the client's address, the `check_layout` frames, or any text a client sent
+  apart from the client's name and version.
+- The Worker sends the events with `ctx.waitUntil` after the response is built, so the response
+  does not wait for PostHog, and a failed send is logged and changes no response. It makes one
+  `PostHogMCP` per request, which tries each batch once and shuts down inside `waitUntil`.
 - Events are sent only when the request's host is `screens.guide`; tests and `npx wrangler dev`
   send none.
 - `page_served` counts browsers too, beside spec 001's `$pageview`. A browser's `User-Agent` and
@@ -458,7 +530,9 @@ Run in CI on every pull request, beside spec 001 §6:
   messages.
 - **Tool tests**: each tool on the dataset, with its output checked against its `outputSchema`;
   the corner cases of §2.3 (8.15 pt inside, 3.05 pt cut off, concentric radius 46 pt on the
-  iPhone 17 with a 16 pt margin).
+  iPhone 17 with a 16 pt margin). Phase 9 adds: each tool's `dataset.attribution` is
+  `dataAttribution` of the dataset version, LICENSE-DATA holds its copyright notice, and the
+  `instructions` quote `DATA_CREDIT`.
 - **Conformance**: the test starts `npx wrangler dev`, connects with the SDK's `Client` and
   `StreamableHTTPClientTransport` (E5, a dev dependency), lists the tools and calls each one.
 - **Negotiation**: `curl -H 'Accept: text/markdown'` on each page route returns its `.md` copy;
@@ -481,13 +555,21 @@ Run in CI on every pull request, beside spec 001 §6:
 - **Usage events**: with `fetch` to PostHog stubbed, each event of §2.5 is sent once with its
   properties for a request to `screens.guide` and not at all for one to `localhost`; no event
   carries a `check_layout` frame; a PostHog answer of 500 or a network error leaves the response
-  unchanged.
+  unchanged. Phase 8 adds: the `$mcp_` events of requests that send back `initialize`'s
+  `MCP-Session-Id` share its id, and a header the server did not make is served and gives no
+  session; a `tools/call` answered with a JSON-RPC error sends `mcp_request`; the conformance test's
+  SDK transport keeps the session ID.
 
 Live, in phase 5: the `claude mcp add` command of §4.2, then a session that lists the tools and calls
 `get_device` for `iphone-17`; that session's `mcp_request` events, and a `page_served` and a
 `file_served` event from `curl`, arrive in the PostHog project. The plugin installs from
 `modaal-agent/screens-guide` and lists the skill and the server in `claude plugin details`. The
 first `mcp-v` tag publishes `server.json`, and the registry's API returns it.
+
+Live, in phase 8: a Claude Code session on the server lists the tools and calls `get_device`. Its
+`$mcp_initialize`, `$mcp_tools_list` and `$mcp_tool_call` events arrive in the PostHog project with
+one `$session_id` and the client's name, and PostHog's MCP analytics dashboard shows them. The
+first `$mcp_tool_call` events show whether `$mcp_duration_ms` is above 0 in production (§1.10).
 
 ### 5.1 The live tool test of 2026-11-23
 
@@ -566,6 +648,8 @@ writes the calls with D19's names. The live call that sent `device` to `get_devi
 | 5 | deploy, the live checks of §5, Workers logs on, `server.json` and `mcp-registry.yml` with the first publish; then the user's steps: the `mcp-registry` environment and its reviewer, the directory submissions of §4.4, and the plugin directory submission | needs spec 001's deploy phase |
 | 6 | the fixes of §5.1 under D13 to D18, the tool descriptions and argument errors, `tests/support/mcp-cases.ts`, `server.json` 1.1.0, then the tag `mcp-v1.1.0` after the deploy | §5.1's live test ran on phase 5's deploy; directory reviewers will call the tools |
 | 7 | the renames of D19 in `worker/tools.ts`, the server's `instructions`, the tests and `tests/support/mcp-cases.ts`; `SKILL.md` and `plugin.json` 1.0.1; the `check_layout` line on `/agents`; `server.json` 1.2.0, then the tag `mcp-v1.2.0` after the deploy | no client was built against 1.0.0 or 1.1.0, and the directory listings of §4.4 had not gone live |
+| 8 | `@posthog/mcp` 1.8.2 and `posthog-node` 6.2.0 in `package.json`; the `$mcp_` events of §2.5 and the session ID of D21 in `worker/analytics.ts`, `worker/mcp.ts` and `worker/index.ts`; the events and the session on `/privacy` and `/agents`; the tests of §5; then the deploy and phase 8's live check of §5. No tool or schema changes, so `server.json` stays at 1.2.0 | the user asked for PostHog's MCP analytics on 2026-11-30 (D20) |
+| 9 | `attribution` in every result's `dataset` and in each `outputSchema`, from `DATA_CREDIT` and `dataAttribution` in `src/lib/site.ts`, which the pages, `llms.txt`, `references/devices.md` and the server's `instructions` also read; the line on `/agents`; the results of `/mcp` in the scope of LICENSE-DATA and README.md §"License"; the test of §5; `server.json` 1.3.0, then the tag `mcp-v1.3.0` after the deploy | the user asked on 2026-11-30 for every tool response to credit the data (D22) |
 
 Commit subjects carry the prefix `[002-agent-interfaces]`.
 
@@ -597,10 +681,16 @@ Commit subjects carry the prefix `[002-agent-interfaces]`.
 
 The plan takes the third.
 
+*D20 (2026-11-30) adds `@posthog/mcp` and `posthog-node` to the Worker for the usage events of
+§2.5. The handler still has no dependency.*
+
 **D2 — Stateless, with JSON responses.** The tools answer from data in memory, so a response needs
 no stream and no progress notification. A session would need storage, a Durable Object, for no
 gain. The cost: the server cannot send messages of its own, such as a list-changed notification.
 The tool list changes only on deploy.
+
+*D21 (2026-11-30) gives each `initialize` a session ID with no storage: the client carries the
+token. The server stays stateless, and no request needs the ID.*
 
 **D3 — Requests without `Origin` and from the site's own origin are served; other origins get
 403.** E1 requires validating `Origin`. Agents' HTTP clients send none. A browser page on another
@@ -751,6 +841,89 @@ unknown-argument error, which lists the tool's arguments. The site's `/compare?i
 `server.json` goes to 1.2.0, a minor version, though a call with an old name now fails. The user
 chose the minor version, because no client depends on the old names.
 
+**D20 — A result of `initialize`, `tools/list` or `tools/call` goes to PostHog as its MCP analytics
+event, through `PostHogMCP`, with the counts `mcp_request` carried.** The user asked for PostHog's
+MCP analytics on 2026-11-30 (E16). PostHog's MCP dashboard reads the `$mcp_` events (§1.10).
+Three ways to send them:
+
+- `instrument()` around the SDK's server. It needs the SDK's `McpServer` or `Server`, which D1
+  declined.
+- The `$mcp_` events written by hand to the capture API, as `mcp_request` is. It adds no
+  dependency, and leaves this repository to follow PostHog's property names by hand.
+- `PostHogMCP`, which E16 names for a server with its own dispatcher. The handler of D1 calls three
+  of its capture methods.
+
+The plan takes the third. The user chose, on 2026-11-30:
+
+- **Counts only.** The events carry what `mcp_request` carried for the three methods, under
+  PostHog's property names. PostHog's defaults would add each call's arguments, `check_layout`'s
+  frames among them, its result and its error text. `prepareToolList` would add a `context`
+  argument to every tool, asking the agent for its intent, which changes all five input schemas and
+  so `server.json`'s version. The user declined both.
+- **Replace `mcp_request` for the three methods**, so each message sends one event. `mcp_request`
+  keeps `ping`, notifications, responses, JSON-RPC errors and refused requests, which PostHog's
+  events do not cover.
+
+The costs:
+
+- Two runtime dependencies in the Worker, pinned at `@posthog/mcp` 1.8.2 and `posthog-node` 6.2.0.
+  `npx wrangler deploy --dry-run` (wrangler 4.159.0) reported the Worker at 366.78 KiB, 27.92 KiB
+  gzipped, before phase 8, and 944.23 KiB, 159.93 KiB gzipped, after it, on 2026-11-30.
+- Two paths to PostHog: `PostHogMCP` posts gzipped batches to `/i/v1/analytics/events`, and the
+  other events go to `/i/v0/e/` one at a time (§1.5).
+- An insight built on `mcp_request` before phase 8's deploy stops counting the three methods from
+  that deploy on.
+- The dashboard's intent, model and conversation views stay empty.
+
+**D21 — `initialize`'s answer carries an `MCP-Session-Id` holding a random session id and the
+client's name, version and protocol version, and the server stores and checks nothing.** The user
+chose on 2026-11-30 to link one client's calls. E1 lets a server assign a session ID at
+`initialize`, and requires the client to send it with every later request (§1.10).
+
+- The token is `encodeSessionId`'s (§1.10): base64url, so visible ASCII as E1 requires. The Worker
+  makes a new one for each `initialize` that gets a result.
+- The Worker reads the header with `decodeSessionId`. It keeps the id only when it is `ses_` and a
+  UUID, and cuts each name to 100 characters. A request without the header, or with one it cannot
+  read, is served, and its `$mcp_` events get a new random id.
+- The token carries the client's name because, on the protocol versions of §2.1, only `initialize`
+  sends `clientInfo`. A random id alone would leave each tool call without a client name. A Durable
+  Object per session could hold the name, at one more Durable Object request per call (D11).
+- `DELETE` keeps its 405, which E1 allows, and the server never answers 404 for a session.
+
+The costs:
+
+- PostHog can link the `$mcp_` events of one session. `/privacy` says so.
+- Anyone who reads the header reads the client's name and version: base64url is an encoding, not
+  encryption. The client sent both in `initialize`.
+- A client can put any name in a token it writes itself, as it can in `clientInfo`. A signed token
+  would need a secret in the Worker.
+
+**D22 — Every tool result carries the data's attribution, as one string in `dataset.attribution`.**
+The user asked on 2026-11-30 for every tool response to credit the data, in words like "Created and
+maintained by modaal.dev" that fit the data's license. Section 3(a)(1) of CC BY 4.0, in
+LICENSE-DATA, asks a reuser to keep the creator's name, the copyright notice, a notice of the
+license with its URI, and a link to the material. For dataset 1.0.0 the string reads:
+
+> screens.guide dataset 1.0.0, created and maintained by Modaal (https://modaal.dev). © 2026
+> Modaal.dev, licensed CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). When you reuse it,
+> credit "screens.guide, measured by Modaal" with a link to https://screens.guide.
+
+- The credit stays the one `/about` asks for, `screens.guide, measured by Modaal`, so a reuser has
+  one text to quote wherever they read the data. `DATA_CREDIT` in `src/lib/site.ts` holds it, and
+  the pages, `llms.txt`, `references/devices.md` and the server's `instructions` read it there;
+  their text did not change.
+- The string sits in `dataset`, which every result already carries, so one schema and one function
+  cover the five tools. The JSON text in `content` carries it too.
+- A result with `isError` carries no data, so it carries no attribution.
+- LICENSE-DATA scoped CC BY 4.0 to `data/` and the copies under `/data/`. It and README.md
+  §"License" now name the results of `/mcp` too, so the license the string names covers the result
+  it sits in.
+
+The costs: the 269-character string, 287 characters with its JSON key and escapes, appears twice in
+every result, in `structuredContent` and in the JSON text. Every `outputSchema` changes, so
+`server.json` goes to 1.3.0. That is a minor version: `dataset` allows other properties, so a client built on 1.2.0
+reads every result as before.
+
 ---
 
 ## 8. Non-goals
@@ -758,7 +931,9 @@ chose the minor version, because no client depends on the old names.
 - Tools that write, accounts, and state per user.
 - A client library on npm or PyPI.
 - Event streams, sampling and elicitation.
-- Telling two requests from one agent apart: each Worker event has a new random id (§2.5).
+- Telling two requests from one agent apart outside an MCP session: every Worker event but the
+  `$mcp_` events of a session has a new random id (§2.5). *Until 2026-11-30 this covered MCP
+  requests too; D21 replaced that part at the user's request.*
 - A limit per user or per key: there are no accounts (D7).
 - A listing on Smithery, which documents no submission path (§1.7).
 
@@ -796,7 +971,7 @@ right limit depends on traffic that does not exist yet. Needs an answer before p
 
 | id | reference | public | URL and pin | cited in |
 | --- | --- | --- | --- | --- |
-| E1 | Model Context Protocol specification, revision 2025-11-25, "Transports" | yes | https://modelcontextprotocol.io/specification/2025-11-25/basic/transports; revision 2025-11-25, read 2026-11-17 | §1.2, §2.1, D3 |
+| E1 | Model Context Protocol specification, revision 2025-11-25, "Transports" | yes | https://modelcontextprotocol.io/specification/2025-11-25/basic/transports; revision 2025-11-25, read 2026-11-17, and its "Session Management" section again 2026-11-30 | §1.2, §1.10, §2.1, D3, D21 |
 | E2 | Cloudflare Workers docs, static assets: "Binding" and "Worker script" routing | yes | https://developers.cloudflare.com/workers/static-assets/binding/, https://developers.cloudflare.com/workers/static-assets/routing/worker-script/; unversioned, read 2026-11-17 | §1.3, §1.9 |
 | E3 | Cloudflare docs, "Markdown for Agents" | yes | https://developers.cloudflare.com/fundamentals/reference/markdown-for-agents/; unversioned, read 2026-11-17 | §1.3, D4 |
 | E4 | Agent Skills specification | yes | https://agentskills.io/specification; unversioned, read 2026-11-17 | §1.4, §5 |
@@ -811,3 +986,5 @@ right limit depends on traffic that does not exist yet. Needs an answer before p
 | E13 | Claude documentation: installing plugins and skills in Claude Code, uploading a custom skill and adding a custom connector in claude.ai, the Skills API | yes | https://code.claude.com/docs/en/plugins/install.md, https://code.claude.com/docs/en/skills.md, https://support.claude.com/en/articles/12512180-how-to-create-custom-skills, https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp, https://platform.claude.com/docs/en/build-with-claude/skills-guide; unversioned, read 2026-11-18 | §6.1 |
 | E14 | Other agents' documentation for skills and remote MCP servers: the `skills` CLI, Codex, Cursor, GitHub Copilot, Gemini CLI | yes | https://github.com/vercel-labs/skills, https://learn.chatgpt.com/docs/build-skills, https://learn.chatgpt.com/docs/extend/mcp?surface=cli, https://cursor.com/docs/context/skills, https://cursor.com/docs/context/mcp, https://docs.github.com/en/copilot/concepts/agents/about-agent-skills, https://docs.github.com/en/copilot/how-tos/copilot-cli/customize-copilot/add-mcp-servers, https://geminicli.com/docs/cli/skills/, https://github.com/google-gemini/gemini-cli/blob/main/docs/tools/mcp-server.md; unversioned, read 2026-11-18 | §6.1 |
 | E15 | Claude Code's `claude plugin eval`: its help text and the case schema it loads | yes | Claude Code 2.1.322, `claude plugin eval --help`; read 2026-11-18 | §6.1 |
+| E16 | PostHog docs, MCP analytics: installation, the TypeScript SDK, events, privacy, identifying users | yes | https://posthog.com/docs/mcp-analytics/installation, https://posthog.com/docs/mcp-analytics/installation/typescript, https://posthog.com/docs/mcp-analytics/events, https://posthog.com/docs/mcp-analytics/privacy, https://posthog.com/docs/mcp-analytics/identifying-users; unversioned, read 2026-11-30 | §1.10, D20 |
+| E17 | `@posthog/mcp` and `posthog-node` on npm: their published `dist/` files | yes | https://www.npmjs.com/package/@posthog/mcp, https://www.npmjs.com/package/posthog-node; 1.8.2 and 6.2.0 | §1.10, D20, D21 |

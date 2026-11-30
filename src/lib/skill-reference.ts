@@ -4,6 +4,7 @@
 
 import type { Dataset, Device, Reading } from './dataset.ts'
 import { corners, insets, num, runtimeLabel, size } from './format.ts'
+import { DATA_CREDIT } from './site.ts'
 
 const SCREEN: Record<string, string> = { main: 'main', closed: 'closed', open: 'open', 'half-open': 'half-open', tent: 'tent' }
 
@@ -86,7 +87,7 @@ export function skillReference(data: Dataset): string {
   const out = [
     '# Device readings',
     '',
-    `Dataset ${data.version} of ${data.updated} from https://screens.guide, licensed CC BY 4.0: credit "screens.guide, measured by Modaal". This file is a snapshot of that date. When the MCP server or the network is available, \`get_device\` or https://screens.guide/data/v1/devices/<id>.json gives the same readings, every runtime, and the values listed here as missing.`,
+    `Dataset ${data.version} of ${data.updated} from https://screens.guide, licensed CC BY 4.0: credit "${DATA_CREDIT}". This file is a snapshot of that date. When the MCP server or the network is available, \`get_device\` or https://screens.guide/data/v1/devices/<id>.json gives the same readings, every runtime, and the values listed here as missing.`,
     '',
     "Each row is one device's current runtime, one screen and one rotation. Lengths are in the device's unit, pt on iOS and dp on Android; px are physical pixels. Positions are window coordinates from the window's top left. A dash is a value no run measured; the online data gives the reason.",
     '',

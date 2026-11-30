@@ -2,7 +2,7 @@
 // routes of worker/routes.ts here: /mcp, the page routes and the counted files. Every other request
 // is an asset, served by Cloudflare without this script, or reaches it only when no asset matches.
 
-import { sendEvents, shouldSend } from './analytics.ts'
+import { type Session, sendEvents, sendMcpEvents, shouldSend } from './analytics.ts'
 import { type EventProperties, SECURITY_HEADERS, handlePost, jsonResponse } from './mcp.ts'
 import { DailyCount, checkRateLimit } from './ratelimit.ts'
 import { routeKind } from './routes.ts'
@@ -28,6 +28,7 @@ async function mcp(request: Request, env: Env, ctx: ExecutionContext): Promise<R
   const refusal = await checkRateLimit(env, address)
   let response: Response
   let events: EventProperties[]
+  let session: Session | null = null
   if (refusal) {
     response = jsonResponse(
       { jsonrpc: '2.0', id: null, error: { code: -32000, message: refusal.message } },
@@ -36,9 +37,9 @@ async function mcp(request: Request, env: Env, ctx: ExecutionContext): Promise<R
     )
     events = [{ rate_limited: refusal.window, status: 429 }]
   } else {
-    ({ response, events } = await handlePost(request))
+    ({ response, events, session } = await handlePost(request))
   }
-  if (shouldSend(new URL(request.url))) ctx.waitUntil(sendEvents('mcp_request', events, request))
+  if (shouldSend(new URL(request.url))) ctx.waitUntil(sendMcpEvents(events, session, request))
   return response
 }
 
