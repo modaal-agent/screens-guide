@@ -3,6 +3,7 @@
 // carries an MCP-Session-Id that only the usage events read (D21): no request needs one.
 
 import { DATA } from '../src/lib/data.ts'
+import { DATA_CREDIT, MAKER } from '../src/lib/site.ts'
 import { type Session, newSession, readSession } from './analytics.ts'
 import { checkArguments } from './arguments.ts'
 import { MAX_BODY, TOOLS, ToolError, toolEventProperties } from './tools.ts'
@@ -16,7 +17,7 @@ export const INSTRUCTIONS = [
   'screens.guide: measured screen sizes, safe-area insets, corner radii, system bars, margins and folds of iPhones, iPads and Android devices, read on Xcode simulators and Android emulators.',
   "Lengths are in the device's unit: points (pt) on iOS, density-independent pixels (dp) on Android; px are physical pixels. Positions are window coordinates from the window's top left. A value no run measured is null, with its reason in the reading's `missing`; never fill it from another device.",
   'Tools: list_devices gives the device ids; get_device a device\'s readings; compare_devices several devices side by side; check_layout checks frames against a device\'s safe area, corners, bars and fold; convert_units converts between pt or dp and px. get_device, check_layout and convert_units take the device id in `device`, and compare_devices takes several in `devices`.',
-  `Dataset ${DATA.version} of ${DATA.updated}, licensed CC BY 4.0: credit "screens.guide, measured by Modaal".`,
+  `Dataset ${DATA.version} of ${DATA.updated}, created and maintained by ${MAKER.name} (${MAKER.url}), licensed CC BY 4.0: credit "${DATA_CREDIT}". Every result repeats this in dataset.attribution.`,
 ].join('\n')
 
 /**

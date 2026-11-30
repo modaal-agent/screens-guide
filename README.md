@@ -100,7 +100,8 @@ Vulnerabilities go through [SECURITY.md](SECURITY.md).
 
 ## License
 
-- **The dataset** under `data/`, and its copies the site serves under `/data/`: Creative Commons
-  Attribution 4.0 International. See [LICENSE-DATA](LICENSE-DATA). Credit "screens.guide, measured
-  by Modaal" with a link to https://screens.guide.
+- **The dataset** under `data/`, its copies the site serves under `/data/`, and the results of the
+  MCP server at https://screens.guide/mcp: Creative Commons Attribution 4.0 International. See
+  [LICENSE-DATA](LICENSE-DATA). Credit "screens.guide, measured by Modaal" with a link to
+  https://screens.guide.
 - **Everything else**, the code, the pages and the skills: MIT. See [LICENSE](LICENSE).

@@ -14,12 +14,12 @@ import { guideDoc } from './pages/guide.ts'
 import { HOME_SUMMARY, HOME_TITLE } from './pages/home.ts'
 import { allPages, sitePages } from './pages/index.ts'
 import { rowsFor } from './rows.ts'
-import { DATA_LICENSE, MAKER, SITE } from './site.ts'
+import { DATA_CREDIT, DATA_LICENSE, MAKER, SITE } from './site.ts'
 
 const md = (path: string) => `${SITE}${markdownPath(path)}`
 
 function intro(): string {
-  return `Dataset ${DATA.version} of ${DATA.updated}: ${DEVICES.length} devices, ${runtimeCount()} runtime builds, ${readingCount()} readings. Licensed CC BY 4.0; credit "screens.guide, measured by ${MAKER.name}" with a link to ${SITE}. iOS lengths are points (pt), Android lengths density-independent pixels (dp). A value no run measured is null, with its reason in the reading's \`missing\`. Every page has a Markdown copy at its path plus \`.md\`.`
+  return `Dataset ${DATA.version} of ${DATA.updated}: ${DEVICES.length} devices, ${runtimeCount()} runtime builds, ${readingCount()} readings. Licensed CC BY 4.0; credit "${DATA_CREDIT}" with a link to ${SITE}. iOS lengths are points (pt), Android lengths density-independent pixels (dp). A value no run measured is null, with its reason in the reading's \`missing\`. Every page has a Markdown copy at its path plus \`.md\`.`
 }
 
 function deviceLine(d: Device): string {

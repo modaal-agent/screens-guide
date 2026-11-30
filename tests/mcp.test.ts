@@ -1,11 +1,15 @@
 // The MCP endpoint of spec 002 §2, driven through the Worker's fetch with its bindings stubbed.
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import { encodeSessionId } from '@posthog/mcp'
 import Ajv2020 from 'ajv/dist/2020.js'
 import { describe, expect, it, vi } from 'vitest'
+import { DATA } from '../src/lib/data.ts'
+import { DATA_COPYRIGHT, DATA_CREDIT, DATA_LICENSE, dataAttribution } from '../src/lib/site.ts'
 import { newSession, readSession } from '../worker/analytics.ts'
 import worker from '../worker/index.ts'
-import { MAX_BODY, SESSION_HEADER, SUPPORTED_VERSIONS } from '../worker/mcp.ts'
+import { INSTRUCTIONS, MAX_BODY, SESSION_HEADER, SUPPORTED_VERSIONS } from '../worker/mcp.ts'
 import { DailyCount, checkRateLimit } from '../worker/ratelimit.ts'
 import { MAX_MAGNITUDE, TOOLS, toolEventProperties } from '../worker/tools.ts'
 import { LIVE_CASES, matches } from './support/mcp-cases.ts'
@@ -129,6 +133,25 @@ describe('the tools', () => {
     expect(JSON.parse(r.content[0].text)).toEqual(r.structuredContent)
     return r.structuredContent
   }
+
+  it("credit the data in every result: Modaal as its maker, LICENSE-DATA's copyright notice, CC BY 4.0 and the credit to give (D22)", async () => {
+    const results = await Promise.all([
+      ok('list_devices', {}),
+      ok('get_device', { device: 'iphone-17' }),
+      ok('compare_devices', { devices: ['iphone-17', 'pixel-8'] }),
+      ok('check_layout', { device: 'pixel-8', frames: [{ name: 'card', x: 16, y: 100, width: 300, height: 80 }] }),
+      ok('convert_units', { device: 'pixel-8', values: [16], from: 'dp', to: 'px' }),
+    ])
+    for (const r of results) expect(r.dataset).toEqual({ version: DATA.version, updated: DATA.updated, attribution: dataAttribution(DATA.version) })
+    const text = dataAttribution(DATA.version)
+    for (const part of ['created and maintained by Modaal (https://modaal.dev)', DATA_COPYRIGHT, 'CC BY 4.0', DATA_LICENSE, `"${DATA_CREDIT}"`, 'https://screens.guide']) {
+      expect(text).toContain(part)
+    }
+    const license = readFileSync(join(import.meta.dirname, '..', 'LICENSE-DATA'), 'utf8')
+    expect(license).toContain(DATA_COPYRIGHT.replace('©', 'Copyright (c)'))
+    expect(license.slice(0, 400)).toContain('the MCP server at https://screens.guide/mcp') // the license covers the results it is attached to
+    expect(INSTRUCTIONS).toContain(`credit "${DATA_CREDIT}"`)
+  })
 
   it('lists the devices, filtered by platform and kind', async () => {
     expect((await ok('list_devices', {})).devices).toHaveLength(22)

@@ -8,7 +8,7 @@ import { COOKIE_DAYS, EVENT_DOCS, POSTHOG_HOST, STORAGE_DOCS } from '../analytic
 import { APPEARANCE_STORAGE_DOC } from '../appearance.ts'
 import type { Block, Doc } from '../doc.ts'
 import { DATA, DEVICES, readingCount } from '../data.ts'
-import { DATA_LICENSE, SITE } from '../site.ts'
+import { DATA_CREDIT, DATA_LICENSE, MAKER, SITE } from '../site.ts'
 
 /** The MCP server's address. */
 export const MCP_URL = `${SITE}/mcp`
@@ -100,6 +100,7 @@ export function agentsDoc(): Doc {
         type: 'list',
         items: [
           "Lengths are in the device's unit and positions in window coordinates, as in the files. `check_layout` takes frames in the same coordinates and reports each one that reaches outside the window, into an inset, past a rounded corner, under the status bar or the app's top or bottom bar, across a fold or into a reserved region, with the numbers.",
+          `Every result starts with \`dataset\`: the dataset's version, its date, and \`attribution\`, which names ${MAKER.name} as the data's maker and gives the credit to quote when you reuse the numbers: "${DATA_CREDIT}".`,
           `Each client address may send ${MINUTE_LIMIT} requests a minute and ${DAY_LIMIT.toLocaleString('en-US')} a UTC day. A request over either limit gets HTTP 429 with \`Retry-After\`, the seconds until the limit resets.`,
           "The server answers each request with one JSON response and opens no event stream. Its answer to `initialize` carries an `MCP-Session-Id` header, which a client sends back so the usage events count its calls as one session. The server stores nothing about a session and serves a request without the header.",
         ],
@@ -134,7 +135,7 @@ export function agentsDoc(): Doc {
       { type: 'h2', text: 'License and citation' },
       {
         type: 'p',
-        text: `The dataset is licensed under [Creative Commons Attribution 4.0](${DATA_LICENSE}): copy, change and redistribute it, commercially too, with credit. Credit it as "screens.guide, measured by Modaal" with a link to [${SITE}](${SITE}), and name the version you used, ${DATA.version}. The code and pages are MIT-licensed.`,
+        text: `The dataset is licensed under [Creative Commons Attribution 4.0](${DATA_LICENSE}): copy, change and redistribute it, commercially too, with credit. Credit it as "${DATA_CREDIT}" with a link to [${SITE}](${SITE}), and name the version you used, ${DATA.version}. The code and pages are MIT-licensed.`,
       },
     ],
   }

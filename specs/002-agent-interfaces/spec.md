@@ -9,8 +9,9 @@ Phase 6 fixed them under D13 to D18, and the tag `mcp-v1.1.0` published `server.
 the same day. Phase 7 renamed the device arguments and the bar finding under D19, which replaces
 D18, and the tag `mcp-v1.2.0` published `server.json` 1.2.0. On 2026-11-30, phase 8 planned
 PostHog's MCP analytics events in place of `mcp_request` for three methods, and a session ID that
-only those events read (§2.5, D20, D21). Phase 4's first eval round and phase 5's other live checks
-and user steps are open. **Baseline:** `main` at `77f08eb`.
+only those events read (§2.5, D20, D21). Phase 9, the same day, puts the data's attribution in
+every tool result (§2.2, D22). Phase 4's first eval round and phase 5's other live checks and user
+steps are open. **Baseline:** `main` at `77f08eb`.
 **Obsoletes:** nothing.
 
 **Relates to:**
@@ -310,6 +311,9 @@ text only. Each carries the annotations `readOnlyHint: true`, `idempotentHint: t
   (D13).
 - Every tool that takes one device names it `device`, and `compare_devices` takes `devices` (D19).
   An unknown argument's error lists the tool's arguments.
+- Every result starts with `dataset`: the dataset's `version` and `updated`, and `attribution`,
+  which names Modaal as the data's maker, gives LICENSE-DATA's copyright notice and the license's
+  URI, and the credit to quote (D22). A result with `isError` carries no `dataset`.
 
 ### 2.3 What `check_layout` reports
 
@@ -526,7 +530,9 @@ Run in CI on every pull request, beside spec 001 §6:
   messages.
 - **Tool tests**: each tool on the dataset, with its output checked against its `outputSchema`;
   the corner cases of §2.3 (8.15 pt inside, 3.05 pt cut off, concentric radius 46 pt on the
-  iPhone 17 with a 16 pt margin).
+  iPhone 17 with a 16 pt margin). Phase 9 adds: each tool's `dataset.attribution` is
+  `dataAttribution` of the dataset version, LICENSE-DATA holds its copyright notice, and the
+  `instructions` quote `DATA_CREDIT`.
 - **Conformance**: the test starts `npx wrangler dev`, connects with the SDK's `Client` and
   `StreamableHTTPClientTransport` (E5, a dev dependency), lists the tools and calls each one.
 - **Negotiation**: `curl -H 'Accept: text/markdown'` on each page route returns its `.md` copy;
@@ -643,6 +649,7 @@ writes the calls with D19's names. The live call that sent `device` to `get_devi
 | 6 | the fixes of §5.1 under D13 to D18, the tool descriptions and argument errors, `tests/support/mcp-cases.ts`, `server.json` 1.1.0, then the tag `mcp-v1.1.0` after the deploy | §5.1's live test ran on phase 5's deploy; directory reviewers will call the tools |
 | 7 | the renames of D19 in `worker/tools.ts`, the server's `instructions`, the tests and `tests/support/mcp-cases.ts`; `SKILL.md` and `plugin.json` 1.0.1; the `check_layout` line on `/agents`; `server.json` 1.2.0, then the tag `mcp-v1.2.0` after the deploy | no client was built against 1.0.0 or 1.1.0, and the directory listings of §4.4 had not gone live |
 | 8 | `@posthog/mcp` 1.8.2 and `posthog-node` 6.2.0 in `package.json`; the `$mcp_` events of §2.5 and the session ID of D21 in `worker/analytics.ts`, `worker/mcp.ts` and `worker/index.ts`; the events and the session on `/privacy` and `/agents`; the tests of §5; then the deploy and phase 8's live check of §5. No tool or schema changes, so `server.json` stays at 1.2.0 | the user asked for PostHog's MCP analytics on 2026-11-30 (D20) |
+| 9 | `attribution` in every result's `dataset` and in each `outputSchema`, from `DATA_CREDIT` and `dataAttribution` in `src/lib/site.ts`, which the pages, `llms.txt`, `references/devices.md` and the server's `instructions` also read; the line on `/agents`; the results of `/mcp` in the scope of LICENSE-DATA and README.md §"License"; the test of §5; `server.json` 1.3.0, then the tag `mcp-v1.3.0` after the deploy | the user asked on 2026-11-30 for every tool response to credit the data (D22) |
 
 Commit subjects carry the prefix `[002-agent-interfaces]`.
 
@@ -890,6 +897,32 @@ The costs:
   encryption. The client sent both in `initialize`.
 - A client can put any name in a token it writes itself, as it can in `clientInfo`. A signed token
   would need a secret in the Worker.
+
+**D22 — Every tool result carries the data's attribution, as one string in `dataset.attribution`.**
+The user asked on 2026-11-30 for every tool response to credit the data, in words like "Created and
+maintained by modaal.dev" that fit the data's license. Section 3(a)(1) of CC BY 4.0, in
+LICENSE-DATA, asks a reuser to keep the creator's name, the copyright notice, a notice of the
+license with its URI, and a link to the material. For dataset 1.0.0 the string reads:
+
+> screens.guide dataset 1.0.0, created and maintained by Modaal (https://modaal.dev). © 2026
+> Modaal.dev, licensed CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). When you reuse it,
+> credit "screens.guide, measured by Modaal" with a link to https://screens.guide.
+
+- The credit stays the one `/about` asks for, `screens.guide, measured by Modaal`, so a reuser has
+  one text to quote wherever they read the data. `DATA_CREDIT` in `src/lib/site.ts` holds it, and
+  the pages, `llms.txt`, `references/devices.md` and the server's `instructions` read it there;
+  their text did not change.
+- The string sits in `dataset`, which every result already carries, so one schema and one function
+  cover the five tools. The JSON text in `content` carries it too.
+- A result with `isError` carries no data, so it carries no attribution.
+- LICENSE-DATA scoped CC BY 4.0 to `data/` and the copies under `/data/`. It and README.md
+  §"License" now name the results of `/mcp` too, so the license the string names covers the result
+  it sits in.
+
+The costs: the 269-character string, 287 characters with its JSON key and escapes, appears twice in
+every result, in `structuredContent` and in the JSON text. Every `outputSchema` changes, so
+`server.json` goes to 1.3.0. That is a minor version: `dataset` allows other properties, so a client built on 1.2.0
+reads every result as before.
 
 ---
 

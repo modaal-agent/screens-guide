@@ -1,5 +1,6 @@
-The files under data/, and the copies of them that https://screens.guide serves under /data/,
-are licensed under the Creative Commons Attribution 4.0 International Public License below.
+The files under data/, the copies of them that https://screens.guide serves under /data/, and the
+results the MCP server at https://screens.guide/mcp returns from them, are licensed under the
+Creative Commons Attribution 4.0 International Public License below.
 Copyright (c) 2026 Modaal.dev.
 
 Everything else in this repository is licensed under the MIT License in LICENSE.
